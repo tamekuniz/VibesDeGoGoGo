@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# VibesDeGoGoGo! (VDGGG) — Autonomous Software Factory CLI.
+set -euo pipefail
+
+VDGGG_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export VDGGG_ROOT
+
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/config.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/job.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/worktree.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/guard.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/runtime.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/notify.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/handoff.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/intake-gh.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/deliver.sh"
+# shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/runner.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: vdggg <command> [options]
+
+Commands:
+  issue <number> [--repo <path>] [--fg] [--adapter <name>] [--allow-external]
+      Resolve a GitHub Issue autonomously in an isolated worktree -> Draft PR.
+  pr <number> [--repo <path>] [--fg] [--adapter <name>] [--allow-external]
+      Fix CI failures / review feedback on an existing GitHub PR -> push update.
+  status [<job-id>]
+      List all jobs or show detailed JSON for one job.
+  logs <job-id> [-f]
+      Show (or follow) a job's execution log.
+  resume <job-id> [--fg]
+      Resume a stopped or interrupted job from its last checkpoint.
+  abort <job-id>
+      Stop a running job (preserves worktree and branch).
+  doctor
+      Check local dependencies, VDGG engine, LM Studio, and selected adapter.
+EOF
+}
+
+cmd_doctor() {
+    vdggg_load_config ""
+    echo "VDGGG_ROOT=$VDGGG_ROOT"
+    echo "VDGG_REPO=$VDGG_REPO"
+    echo "VDGGG_ADAPTER=$VDGGG_ADAPTER"
+    echo "VDGGG_STATE_DIR=$VDGGG_STATE_DIR"
+    echo ""
+    local ok=1
+    for c in git jq gh node python3; do
+        if command -v "$c" >/dev/null 2>&1; then
+            printf "OK   %-12s %s\n" "$c" "$(command -v "$c")"
+        else
+            printf "MISS %-12s\n" "$c"
+            ok=0
+        fi
+    done
+    if [ -f "$VDGG_REPO/lmstudio/skills/vibesdegogolmstudio/scripts/vdgg-loop.sh" ]; then
+        printf "OK   %-12s %s\n" "vdgg-loop" "$VDGG_REPO/lmstudio/skills/vibesdegogolmstudio/scripts/vdgg-loop.sh"
+    else
+        printf "MISS %-12s %s\n" "vdgg-loop" "$VDGG_REPO"
+        ok=0
+    fi
+    local adapter_bin
+    adapter_bin=$(vdggg_adapter_script "$VDGGG_ADAPTER")
+    if [ -x "$adapter_bin" ]; then
+        printf "OK   %-12s %s\n" "adapter" "$adapter_bin"
+    else
+        printf "MISS %-12s %s\n" "adapter" "$adapter_bin"
+        ok=0
+    fi
+    if command -v lms >/dev/null 2>&1; then
+        printf "OK   %-12s %s\n" "lms" "$(command -v lms)"
+    else
+        printf "WARN %-12s not found (optional if using another local server)\n" "lms"
+    fi
+    [ "$ok" -eq 1 ]
+}
+
+cmd_dispatch_line_b() {
+    local kind="$1"
+    shift
+    local number="${1:-}"
+    if [ -z "$number" ] || ! printf '%s' "$number" | grep -qE '^[0-9]+$'; then
+        echo "vdggg $kind: numeric $kind number is required" >&2
+        exit 2
+    fi
+    shift
+
+    local repo="" fg=0 adapter_override="" allow_ext=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --repo) repo="$2"; shift 2 ;;
+            --fg) fg=1; shift ;;
+            --adapter) adapter_override="$2"; shift 2 ;;
+            --allow-external) allow_ext=1; shift ;;
+            *) echo "vdggg $kind: unknown option: $1" >&2; exit 2 ;;
+        esac
+    done
+
+    if [ -z "$repo" ]; then
+        repo=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+    fi
+    repo=$(CDPATH= cd -- "$repo" && pwd)
+
+    [ -n "$adapter_override" ] && export VDGGG_ADAPTER="$adapter_override"
+    [ -n "$allow_ext" ] && export VDGGG_ALLOW_EXTERNAL=1
+    vdggg_load_config "$repo"
+
+    local job_id branch wt log_file
+    job_id=$(vdggg_job_id_new "$kind" "$number")
+    if [ "$kind" = "issue" ]; then
+        branch="vdggg/issue-${number}-$(date -u +"%Y%m%d%H%M%S")"
+    else
+        branch=$(vdggg_intake_pr_branch "$repo" "$number")
+        vdggg_guard_check_branch_safe "$branch"
+    fi
+
+    wt=$(vdggg_worktree_path "$job_id")
+    vdggg_job_create "$job_id" "$kind" "$number" "$repo" "$branch" "$wt"
+    log_file=$(vdggg_job_log "$job_id")
+
+    if [ "$fg" -eq 1 ]; then
+        vdggg_run_job "$job_id" 2>&1 | tee -a "$log_file"
+        return "${PIPESTATUS[0]}"
+    else
+        nohup "$0" _run "$job_id" >> "$log_file" 2>&1 </dev/null &
+        local bg_pid=$!
+        vdggg_job_set_num "$job_id" pid "$bg_pid"
+        echo "Started VDGGG job in background:"
+        echo "  job_id : $job_id"
+        echo "  branch : $branch"
+        echo "  log    : $log_file"
+        echo "  check  : vdggg status $job_id"
+        echo "  follow : vdggg logs $job_id -f"
+    fi
+}
+
+cmd_resume() {
+    local job_id="${1:-}"
+    [ -n "$job_id" ] || { echo "vdggg resume: job_id is required" >&2; exit 2; }
+    shift
+    local fg=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --fg) fg=1; shift ;;
+            *) echo "vdggg resume: unknown option: $1" >&2; exit 2 ;;
+        esac
+    done
+    vdggg_load_config ""
+    local repo log_file
+    repo=$(vdggg_job_get "$job_id" repo) || { echo "vdggg: job not found: $job_id" >&2; exit 1; }
+    vdggg_load_config "$repo"
+    log_file=$(vdggg_job_log "$job_id")
+    if [ "$fg" -eq 1 ]; then
+        vdggg_run_job "$job_id" 2>&1 | tee -a "$log_file"
+        return "${PIPESTATUS[0]}"
+    else
+        nohup "$0" _run "$job_id" >> "$log_file" 2>&1 </dev/null &
+        vdggg_job_set_num "$job_id" pid "$!"
+        echo "Resumed job $job_id in background (pid=$!)"
+    fi
+}
+
+cmd_abort() {
+    local job_id="${1:-}"
+    [ -n "$job_id" ] || { echo "vdggg abort: job_id is required" >&2; exit 2; }
+    vdggg_load_config ""
+    local pid
+    pid=$(vdggg_job_get "$job_id" pid) || { echo "vdggg: job not found: $job_id" >&2; exit 1; }
+    if vdggg_job_is_alive "$pid"; then
+        kill "$pid" 2>/dev/null || true
+    fi
+    vdggg_job_set "$job_id" status "ABORTED"
+    vdggg_job_set "$job_id" reason "Aborted by user"
+    echo "Aborted job $job_id (worktree and branch preserved)."
+}
+
+cmd_logs() {
+    local job_id="${1:-}"
+    [ -n "$job_id" ] || { echo "vdggg logs: job_id is required" >&2; exit 2; }
+    shift
+    local follow=0
+    [ "${1:-}" = "-f" ] && follow=1
+    vdggg_load_config ""
+    local log_file
+    log_file=$(vdggg_job_log "$job_id")
+    [ -f "$log_file" ] || { echo "vdggg: log not found: $log_file" >&2; exit 1; }
+    if [ "$follow" -eq 1 ]; then
+        tail -f "$log_file"
+    else
+        cat "$log_file"
+    fi
+}
+
+main() {
+    local cmd="${1:-}"
+    if [ -z "$cmd" ] || [ "$cmd" = "-h" ] || [ "$cmd" = "--help" ]; then
+        usage
+        exit 0
+    fi
+    shift
+    case "$cmd" in
+        issue) cmd_dispatch_line_b issue "$@" ;;
+        pr) cmd_dispatch_line_b pr "$@" ;;
+        status) vdggg_load_config ""; vdggg_job_print_status "${1:-}" ;;
+        logs) cmd_logs "$@" ;;
+        resume) cmd_resume "$@" ;;
+        abort) cmd_abort "$@" ;;
+        doctor) cmd_doctor ;;
+        _run)
+            local job_id="${1:?job_id required}"
+            vdggg_load_config ""
+            local repo
+            repo=$(vdggg_job_get "$job_id" repo)
+            vdggg_load_config "$repo"
+            vdggg_run_job "$job_id"
+            ;;
+        *)
+            echo "vdggg: unknown command: $cmd" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"
