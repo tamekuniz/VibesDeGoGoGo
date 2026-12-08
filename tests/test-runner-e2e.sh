@@ -69,6 +69,7 @@ repo1=$(setup_target_repo "s1")
 mock1="$tmp/mock1.sh"
 cat > "$mock1" <<'EOF'
 #!/usr/bin/env bash
+[ "${VDGG_HOOK_BYPASS:-}" = "1" ] || { echo "FAIL: VDGG_HOOK_BYPASS=1 must be set" >&2; exit 99; }
 if [ "${VDGGG_STAGE:-}" = "implement" ]; then
     echo "42" > value.txt
 fi
@@ -94,8 +95,11 @@ job1_json=$(ls "$state1"/jobs/*/job.json | head -1)
 [ "$(jq -r '.status' "$job1_json")" = "DONE" ]
 [ "$(jq -r '.pr_url' "$job1_json")" = "https://github.com/jonji/demo/pull/101" ]
 wt1=$(jq -r '.worktree' "$job1_json")
+job1_id=$(jq -r '.id' "$job1_json")
 [ -f "$wt1/HANDOFF.md" ]
+[ -f "$wt1/REPORT.md" ]
 [ "$(cat "$wt1/value.txt")" = "42" ]
+VDGGG_STATE_DIR="$state1" "$ROOT/bin/vdggg" report "$job1_id" | grep -q 'VDGGG Final Report'
 
 # --- Scenario 2: Fail once -> self-heal on 2nd attempt -> DONE ---
 repo2=$(setup_target_repo "s2")
@@ -131,8 +135,11 @@ VDGGG_USE_KEEPALIVE_RELAY=0 \
     "$ROOT/bin/vdggg" issue 2 --repo "$repo2" --fg >/dev/null
 
 job2_json=$(ls "$state2"/jobs/*/job.json | head -1)
+job2_id=$(jq -r '.id' "$job2_json")
 [ "$(jq -r '.status' "$job2_json")" = "DONE" ]
 [ "$(jq -r '.retries' "$job2_json")" = "1" ]
+VDGGG_STATE_DIR="$state2" "$ROOT/bin/vdggg" report "$job2_id" | grep -q 'RETRY'
+VDGGG_STATE_DIR="$state2" "$ROOT/bin/vdggg" report "$job2_id" | grep -q 'FALLBACK'
 
 # --- Scenario 3: Persistent failure -> NEEDS_HUMAN circuit breaker ---
 repo3=$(setup_target_repo "s3")
@@ -164,6 +171,10 @@ job3_json=$(ls "$state3"/jobs/*/job.json | head -1)
 [ "$(jq -r '.status' "$job3_json")" = "NEEDS_HUMAN" ]
 [ "$(jq -r '.retries' "$job3_json")" = "2" ]
 wt3=$(jq -r '.worktree' "$job3_json")
+job3_id=$(jq -r '.id' "$job3_json")
 [ -f "$wt3/HANDOFF.md" ]
+[ -f "$wt3/REPORT.md" ]
+VDGGG_STATE_DIR="$state3" "$ROOT/bin/vdggg" report "$job3_id" | grep -q 'NEEDS_HUMAN'
+VDGGG_STATE_DIR="$state3" "$ROOT/bin/vdggg" report "$job3_id" | grep -q 'ERROR'
 
 echo "test-runner-e2e OK (all 3 scenarios passed)"

@@ -20,6 +20,8 @@ export VDGGG_ROOT
 # shellcheck source=/dev/null
 . "$VDGGG_ROOT/lib/handoff.sh"
 # shellcheck source=/dev/null
+. "$VDGGG_ROOT/lib/report.sh"
+# shellcheck source=/dev/null
 . "$VDGGG_ROOT/lib/intake-gh.sh"
 # shellcheck source=/dev/null
 . "$VDGGG_ROOT/lib/deliver.sh"
@@ -39,6 +41,8 @@ Commands:
       List all jobs or show detailed JSON for one job.
   logs <job-id> [-f]
       Show (or follow) a job's execution log.
+  report <job-id>
+      Display the final REPORT.md (all incidents, fallbacks, retries, assumptions).
   resume <job-id> [--fg]
       Resume a stopped or interrupted job from its last checkpoint.
   abort <job-id>
@@ -202,6 +206,16 @@ cmd_logs() {
     fi
 }
 
+cmd_report() {
+    local job_id="${1:-}"
+    [ -n "$job_id" ] || { echo "vdggg report: job_id is required" >&2; exit 2; }
+    vdggg_load_config ""
+    local report_file
+    report_file=$(vdggg_report_file "$job_id")
+    [ -f "$report_file" ] || { echo "vdggg: report not found yet for $job_id ($report_file)" >&2; exit 1; }
+    cat "$report_file"
+}
+
 main() {
     local cmd="${1:-}"
     if [ -z "$cmd" ] || [ "$cmd" = "-h" ] || [ "$cmd" = "--help" ]; then
@@ -214,6 +228,7 @@ main() {
         pr) cmd_dispatch_line_b pr "$@" ;;
         status) vdggg_load_config ""; vdggg_job_print_status "${1:-}" ;;
         logs) cmd_logs "$@" ;;
+        report) cmd_report "$@" ;;
         resume) cmd_resume "$@" ;;
         abort) cmd_abort "$@" ;;
         doctor) cmd_doctor ;;

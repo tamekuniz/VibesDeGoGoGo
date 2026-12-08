@@ -60,6 +60,7 @@ vdggg_job_create() {
             pid: 0,
             retries: 0,
             pr_url: "",
+            report_path: "",
             reason: "",
             created_at: $created_at,
             updated_at: $updated_at,

@@ -3,14 +3,17 @@
 
 vdggg_detect_test_cmd() {
     local wt="$1"
-    if [ -f "$wt/.vdgg-target" ]; then
-        local t
-        t=$(grep -m1 '^TEST_COMMAND=' "$wt/.vdgg-target" 2>/dev/null | sed -E 's/^TEST_COMMAND=//; s/^"(.*)"$/\1/')
+    local cfg_dir="${VDGG_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/vdgg}"
+    local f t
+    # VDGG v1.0.1+: prefer visible vdgg.conf, then ~/.config/vdgg/default.conf, then legacy .vdgg-target
+    for f in "$wt/vdgg.conf" "$cfg_dir/default.conf" "$wt/.vdgg-target"; do
+        [ -f "$f" ] || continue
+        t=$(grep -m1 '^TEST_COMMAND=' "$f" 2>/dev/null | sed -E "s/^TEST_COMMAND=//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/")
         if [ -n "$t" ]; then
             printf '%s\n' "$t"
             return 0
         fi
-    fi
+    done
     if [ -f "$wt/tests/run-all.sh" ]; then
         printf 'bash tests/run-all.sh\n'
         return 0

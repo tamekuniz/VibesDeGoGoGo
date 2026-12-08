@@ -77,4 +77,15 @@ VDGGG_ALLOW_EXTERNAL=0 vdggg_intake_gh_pr "$repo" 18 "$req_pr" "$repo" >/dev/nul
 grep -q 'Fix lint' "$req_pr"
 grep -q 'ci/test' "$req_pr"
 
+# 5. VDGG v1.0.1 vdgg.conf & ~/.config/vdgg/default.conf precedence
+cfg_dir="$tmp/vdgg-cfg"
+mkdir -p "$cfg_dir"
+printf "TEST_COMMAND='echo global-test'\n" > "$cfg_dir/default.conf"
+cmd_global=$(VDGG_CONFIG_DIR="$cfg_dir" vdggg_detect_test_cmd "$repo")
+[ "$cmd_global" = "echo global-test" ] || { echo "FAIL: expected global default.conf, got $cmd_global" >&2; exit 1; }
+
+printf 'TEST_COMMAND="echo local-vdgg-conf"\n' > "$repo/vdgg.conf"
+cmd_local=$(VDGG_CONFIG_DIR="$cfg_dir" vdggg_detect_test_cmd "$repo")
+[ "$cmd_local" = "echo local-vdgg-conf" ] || { echo "FAIL: expected local vdgg.conf override, got $cmd_local" >&2; exit 1; }
+
 echo "test-intake-gh OK"

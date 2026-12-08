@@ -14,9 +14,13 @@ vdggg_deliver_finish() {
     local pr_url=""
 
     vdggg_handoff_write "$wt" "$job_id" "$status" "$reason" "$tasks_dir"
-    vdggg_deliver_commit_if_dirty "$wt" "chore(vdggg): record handoff ($status) for $kind #$number"
+    local report_path
+    report_path=$(vdggg_report_write "$job_id" "$wt" "$status" "$reason" "$tasks_dir")
+    vdggg_deliver_commit_if_dirty "$wt" "chore(vdggg): record handoff & report ($status) for $kind #$number"
 
     if [ "${VDGGG_SKIP_PUSH:-0}" = "1" ]; then
+        vdggg_event_log "$job_id" "INFO" "deliver" "Skipped push (VDGGG_SKIP_PUSH=1)"
+        vdggg_report_write "$job_id" "$wt" "$status" "$reason" "$tasks_dir" >/dev/null
         printf '%s\n' "$pr_url"
         return 0
     fi
@@ -25,23 +29,37 @@ vdggg_deliver_finish() {
     vdggg_guard_check_branch_safe "$branch" || return 1
 
     if git -C "$wt" remote get-url origin >/dev/null 2>&1; then
-        git -C "$wt" push -u origin "$branch" >/dev/null 2>&1 || {
-            echo "[vdggg-deliver] warning: git push failed for branch $branch" >&2
-            printf '%s\n' "$pr_url"
-            return 0
-        }
-
-        if [ "$status" = "DONE" ] && command -v gh >/dev/null 2>&1 && [ "${VDGGG_SKIP_PR:-0}" != "1" ]; then
-            if [ "$kind" = "issue" ]; then
-                pr_url=$(cd "$wt" && gh pr create --draft \
-                    --title "fix: resolve issue #${number} (vdggg)" \
-                    --body-file "$wt/HANDOFF.md" 2>/dev/null || true)
-            elif [ "$kind" = "pr" ]; then
-                (cd "$wt" && gh pr comment "$number" --body-file "$wt/HANDOFF.md" >/dev/null 2>&1) || true
-                pr_url=$(cd "$wt" && gh pr view "$number" --json url -q .url 2>/dev/null || true)
+        if git -C "$wt" push -u origin "$branch" >/dev/null 2>&1; then
+            vdggg_event_log "$job_id" "INFO" "deliver" "Pushed branch to origin" "$branch"
+            if [ "$status" = "DONE" ] && command -v gh >/dev/null 2>&1 && [ "${VDGGG_SKIP_PR:-0}" != "1" ]; then
+                if [ "$kind" = "issue" ]; then
+                    pr_url=$(cd "$wt" && gh pr create --draft \
+                        --title "fix: resolve issue #${number} (vdggg)" \
+                        --body-file "$wt/REPORT.md" 2>/dev/null || true)
+                    if [ -n "$pr_url" ]; then
+                        vdggg_event_log "$job_id" "INFO" "deliver" "Created Draft PR" "$pr_url"
+                    else
+                        vdggg_event_log "$job_id" "WARN" "deliver" "gh pr create returned empty; branch was pushed" "$branch"
+                    fi
+                elif [ "$kind" = "pr" ]; then
+                    if (cd "$wt" && gh pr comment "$number" --body-file "$wt/REPORT.md" >/dev/null 2>&1); then
+                        vdggg_event_log "$job_id" "INFO" "deliver" "Posted report comment to PR #$number"
+                    else
+                        vdggg_event_log "$job_id" "WARN" "deliver" "Failed to post report comment to PR #$number"
+                    fi
+                    pr_url=$(cd "$wt" && gh pr view "$number" --json url -q .url 2>/dev/null || true)
+                fi
             fi
+        else
+            echo "[vdggg-deliver] warning: git push failed for branch $branch" >&2
+            vdggg_event_log "$job_id" "WARN" "deliver" "git push failed; kept local branch without stopping" "$branch"
         fi
+    else
+        vdggg_event_log "$job_id" "INFO" "deliver" "No origin remote configured; kept local branch" "$branch"
     fi
 
+    # Refresh final report with push/PR outcome
+    vdggg_job_set "$job_id" pr_url "$pr_url" 2>/dev/null || true
+    vdggg_report_write "$job_id" "$wt" "$status" "$reason" "$tasks_dir" >/dev/null
     printf '%s\n' "$pr_url"
 }

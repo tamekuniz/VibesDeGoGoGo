@@ -19,9 +19,10 @@
 # 3. 既存 PR の CI 失敗・レビューコメントを修正して push
 ./bin/vdggg pr 18 --repo /path/to/your-repo
 
-# 4. 状態・ログ確認 / 再開 / 停止
+# 4. 状態・ログ・最終レポート確認 / 再開 / 停止
 ./bin/vdggg status
 ./bin/vdggg logs <job-id> -f
+./bin/vdggg report <job-id>
 ./bin/vdggg resume <job-id>
 ./bin/vdggg abort <job-id>
 ```
