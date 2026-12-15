@@ -52,6 +52,16 @@ vdggg_extract_tasks() {
     fi
 }
 
+# End a job that needs its owner, with a reason and a report that status and report can show.
+vdggg_job_needs_human() {
+    local job_id="$1" wt="$2" reason="$3" tasks_dir="$4"
+    vdggg_event_log "$job_id" "ERROR" "$(vdggg_job_get "$job_id" stage)" "$reason"
+    vdggg_job_set "$job_id" status "NEEDS_HUMAN"
+    vdggg_job_set "$job_id" reason "$reason"
+    echo "[vdggg] REPORT: $(vdggg_report_write "$job_id" "$wt" "NEEDS_HUMAN" "$reason" "$tasks_dir")"
+    vdggg_notify "VDGGG Needs Human" "$reason"
+}
+
 vdggg_run_job() {
     local job_id="$1"
     local kind number repo branch wt started_epoch
@@ -85,8 +95,16 @@ vdggg_run_job() {
 
     # 2. Ensure worktree + physical guards
     vdggg_job_set "$job_id" stage "worktree"
-    vdggg_worktree_create "$repo" "$branch" "$wt" >/dev/null
+    local wt_err
+    wt_err="$(vdggg_job_dir "$job_id")/worktree.err"
+    if ! { { [ "$kind" != "pr" ] || [ -e "$wt" ] || vdggg_worktree_sync_pr_branch "$repo" "$branch"; } && \
+        vdggg_worktree_create "$repo" "$branch" "$wt"; } >/dev/null 2>"$wt_err"; then
+        vdggg_job_needs_human "$job_id" "" "Could not prepare the worktree for $branch: $(tail -n 3 "$wt_err" | tr '\n' ' ')" ""
+        return 1
+    fi
     vdggg_guard_install_hooks "$repo" "$wt"
+    [ -n "$(vdggg_job_get "$job_id" base_sha)" ] || \
+        vdggg_job_set "$job_id" base_sha "$(git -C "$wt" rev-parse HEAD)"
     vdggg_event_log "$job_id" "INFO" "worktree" "Isolated worktree and physical pre-push guards ready" "$wt"
 
     # 3. Initialize or resume VDGG session inside worktree
@@ -151,6 +169,18 @@ vdggg_run_job() {
     local job_tmp
     job_tmp="$(vdggg_job_dir "$job_id")/work"
     mkdir -p "$job_tmp"
+
+    # A plan supplied with --plan replaces the investigate and plan workers.
+    local supplied_plan
+    supplied_plan="$(vdggg_job_dir "$job_id")/plan.md"
+    if [ -s "$supplied_plan" ] && [ ! -s "$tasks_dir/todo.md" ]; then
+        printf '# Investigation\n- Plan supplied by the caller; see todo.md.\n' > "$tasks_dir/investigation.md"
+        cp "$supplied_plan" "$tasks_dir/todo.md"
+        { (cd "$wt" && bash "$vdgg_loop" advance 4 planning) && \
+            (cd "$wt" && bash "$vdgg_loop" advance 5 task-selected); } >/dev/null 2>&1 || \
+            vdggg_event_log "$job_id" "WARN" "plan" "vdgg-loop returned non-zero for the supplied plan; continued"
+        vdggg_event_log "$job_id" "INFO" "plan" "Plan supplied by the caller; skipped investigate and plan workers"
+    fi
 
     # 5. Step 3: Investigate (short-lived worker)
     if [ ! -s "$tasks_dir/investigation.md" ]; then
@@ -222,7 +252,7 @@ vdggg_run_job() {
             if ! vdggg_guard_check_time_budget "$started_epoch" "$VDGGG_MAX_JOB_MINUTES"; then
                 vdggg_event_log "$job_id" "ERROR" "implement" "Time budget exceeded (${VDGGG_MAX_JOB_MINUTES}m); stopping safely" "$task_line"
                 local pr_url
-                pr_url=$(vdggg_deliver_finish "$wt" "$job_id" "$kind" "$number" "$branch" "NEEDS_HUMAN" "Time budget exceeded (${VDGGG_MAX_JOB_MINUTES}m)" "$tasks_dir")
+                pr_url=$(vdggg_deliver_finish "$wt" "$job_id" "$kind" "$number" "$branch" "NEEDS_HUMAN" "Time budget exceeded (${VDGGG_MAX_JOB_MINUTES}m)" "$tasks_dir") || true
                 vdggg_job_set "$job_id" status "NEEDS_HUMAN"
                 vdggg_job_set "$job_id" reason "Time budget exceeded"
                 vdggg_job_set "$job_id" pr_url "$pr_url"
@@ -242,7 +272,7 @@ vdggg_run_job() {
                 "LAST_ERROR" "${last_err:-(first attempt)}"
 
             local rc=0
-            vdggg_invoke_adapter "$wt" "implement" "$job_tmp/impl-${task_idx}-${attempt}.prompt.md" "$job_tmp/impl-${task_idx}-${attempt}.out" || rc=$?
+            vdggg_invoke_adapter "$wt" "implement" "$job_tmp/impl-${task_idx}-${attempt}.prompt.md" "$job_tmp/impl-${task_idx}-${attempt}.out" </dev/null || rc=$?
             if [ "$rc" -eq 124 ]; then
                 vdggg_event_log "$job_id" "WARN" "implement" "Worker timed out on $task_line (attempt $attempt)" "timeout=${VDGGG_WORKER_TIMEOUT_SEC}s"
             elif [ "$rc" -ne 0 ]; then
@@ -251,7 +281,7 @@ vdggg_run_job() {
 
             # Deterministic test verification owned by outer runner
             local test_out="$job_tmp/test-${task_idx}-${attempt}.out"
-            if (cd "$wt" && sh -c "$test_cmd") > "$test_out" 2>&1; then
+            if (cd "$wt" && sh -c "$test_cmd") > "$test_out" 2>&1 </dev/null; then
                 task_passed=1
                 vdggg_deliver_commit_if_dirty "$wt" "feat(vdggg): complete $task_line"
                 if [ "$attempt" -gt 1 ]; then
@@ -276,7 +306,7 @@ vdggg_run_job() {
         if [ "$task_passed" -ne 1 ]; then
             vdggg_event_log "$job_id" "ERROR" "implement" "Retry limit reached (${VDGGG_MAX_RETRIES_PER_TASK}); handing off to human" "$task_line"
             local pr_url
-            pr_url=$(vdggg_deliver_finish "$wt" "$job_id" "$kind" "$number" "$branch" "NEEDS_HUMAN" "Task failed after ${VDGGG_MAX_RETRIES_PER_TASK} retries: $task_line" "$tasks_dir")
+            pr_url=$(vdggg_deliver_finish "$wt" "$job_id" "$kind" "$number" "$branch" "NEEDS_HUMAN" "Task failed after ${VDGGG_MAX_RETRIES_PER_TASK} retries: $task_line" "$tasks_dir") || true
             vdggg_job_set "$job_id" status "NEEDS_HUMAN"
             vdggg_job_set "$job_id" reason "Retry limit reached on $task_line"
             vdggg_job_set "$job_id" pr_url "$pr_url"
@@ -294,7 +324,7 @@ vdggg_run_job() {
         printf '\n### Acceptance failure\n```\n%s\n```\n' "$acc_err" >> "$tasks_dir/dead-ends.md"
         vdggg_event_log "$job_id" "ERROR" "acceptance" "VDGG acceptance criteria failed" "$(printf '%s\n' "$acc_err" | tail -n 1 | cut -c1-160)"
         local pr_url
-        pr_url=$(vdggg_deliver_finish "$wt" "$job_id" "$kind" "$number" "$branch" "NEEDS_HUMAN" "VDGG acceptance criteria failed" "$tasks_dir")
+        pr_url=$(vdggg_deliver_finish "$wt" "$job_id" "$kind" "$number" "$branch" "NEEDS_HUMAN" "VDGG acceptance criteria failed" "$tasks_dir") || true
         vdggg_job_set "$job_id" status "NEEDS_HUMAN"
         vdggg_job_set "$job_id" reason "Acceptance gate failed"
         vdggg_job_set "$job_id" pr_url "$pr_url"
@@ -307,7 +337,10 @@ vdggg_run_job() {
     # 9. Deliver & notify
     vdggg_job_set "$job_id" stage "deliver"
     local pr_url
-    pr_url=$(vdggg_deliver_finish "$wt" "$job_id" "$kind" "$number" "$branch" "DONE" "All tasks and VDGG acceptance criteria passed" "$tasks_dir")
+    pr_url=$(vdggg_deliver_finish "$wt" "$job_id" "$kind" "$number" "$branch" "DONE" "All tasks and VDGG acceptance criteria passed" "$tasks_dir") || {
+        vdggg_job_needs_human "$job_id" "$wt" "Tests passed, but the push of $branch failed; the commits are only on this machine" "$tasks_dir"
+        return 1
+    }
     vdggg_job_set "$job_id" status "DONE"
     vdggg_job_set "$job_id" stage "done"
     vdggg_job_set "$job_id" pr_url "$pr_url"

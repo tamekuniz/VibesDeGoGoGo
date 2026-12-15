@@ -103,6 +103,29 @@ vdggg_job_is_alive() {
     [ -n "$pid" ] && [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null
 }
 
+# Stop a job's runner and every worker process below it.
+vdggg_job_kill_tree() {
+    local pid="$1" children child
+    children=$(pgrep -P "$pid" || true)
+    kill "$pid" 2>/dev/null || true
+    for child in $children; do
+        vdggg_job_kill_tree "$child"
+    done
+}
+
+# Print what a job changed, without VDGGG's own records.
+vdggg_job_diff() {
+    local id="$1" wt base
+    wt=$(vdggg_job_get "$id" worktree) || { echo "vdggg: job not found: $id" >&2; return 1; }
+    base=$(vdggg_job_get "$id" base_sha)
+    if [ -z "$base" ] || [ ! -d "$wt" ]; then
+        echo "vdggg: no diff available yet for $id" >&2
+        return 1
+    fi
+    git -C "$wt" diff --no-color --no-ext-diff "$base" -- . \
+        ':(exclude)tasks/vdgg' ':(exclude).codex' ':(exclude)HANDOFF.md' ':(exclude)REPORT.md'
+}
+
 vdggg_job_print_status() {
     local target_id="${1:-}"
     local jobs_root="$VDGGG_STATE_DIR/jobs"

@@ -21,6 +21,7 @@ vdggg_load_config() {
     local _env_notify="${VDGGG_NOTIFY:-}"
     local _env_task_size="${VDGGG_TASK_SIZE:-}"
     local _env_allow_ext="${VDGGG_ALLOW_EXTERNAL:-}"
+    local _env_mcp_repos="${VDGGG_MCP_REPOS:-}"
 
     # Defaults
     VDGG_REPO="$HOME/Project/tamekuniz/VibesDeGoGo"
@@ -38,6 +39,7 @@ vdggg_load_config() {
     VDGGG_NOTIFY=1
     VDGGG_TASK_SIZE=3
     VDGGG_ALLOW_EXTERNAL=0
+    VDGGG_MCP_REPOS=""
 
     local global_cfg="${VDGGG_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/vdggg/config.env}"
     if [ -f "$global_cfg" ]; then
@@ -66,9 +68,11 @@ vdggg_load_config() {
     [ -n "$_env_notify" ] && VDGGG_NOTIFY="$_env_notify"
     [ -n "$_env_task_size" ] && VDGGG_TASK_SIZE="$_env_task_size"
     [ -n "$_env_allow_ext" ] && VDGGG_ALLOW_EXTERNAL="$_env_allow_ext"
+    [ -n "$_env_mcp_repos" ] && VDGGG_MCP_REPOS="$_env_mcp_repos"
 
     export VDGG_REPO VDGGG_STATE_DIR VDGGG_ADAPTER VDGGG_MODEL VDGGG_API_BASE \
         VDGGG_MAX_RETRIES_PER_TASK VDGGG_MAX_JOB_MINUTES VDGGG_WORKER_TIMEOUT_SEC \
         VDGGG_AUTO_START_LMS VDGGG_USE_KEEPALIVE_RELAY VDGGG_RELAY_PORT \
-        VDGGG_LMS_UPSTREAM VDGGG_NOTIFY VDGGG_TASK_SIZE VDGGG_ALLOW_EXTERNAL
+        VDGGG_LMS_UPSTREAM VDGGG_NOTIFY VDGGG_TASK_SIZE VDGGG_ALLOW_EXTERNAL \
+        VDGGG_MCP_REPOS
 }

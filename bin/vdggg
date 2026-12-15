@@ -33,16 +33,19 @@ usage() {
 Usage: vdggg <command> [options]
 
 Commands:
-  issue <number> [--repo <path>] [--fg] [--adapter <name>] [--allow-external]
+  issue <number> [--repo <path>] [--fg] [--adapter <name>] [--plan <file>] [--allow-external]
       Resolve a GitHub Issue autonomously in an isolated worktree -> Draft PR.
-  pr <number> [--repo <path>] [--fg] [--adapter <name>] [--allow-external]
+  pr <number> [--repo <path>] [--fg] [--adapter <name>] [--plan <file>] [--allow-external]
       Fix CI failures / review feedback on an existing GitHub PR -> push update.
+      --plan uses your task list (## T1: ... headings) instead of the planning worker.
   status [<job-id>]
       List all jobs or show detailed JSON for one job.
   logs <job-id> [-f]
       Show (or follow) a job's execution log.
   report <job-id>
       Display the final REPORT.md (all incidents, fallbacks, retries, assumptions).
+  diff <job-id>
+      Show what a job changed.
   resume <job-id> [--fg]
       Resume a stopped or interrupted job from its last checkpoint.
   abort <job-id>
@@ -100,16 +103,22 @@ cmd_dispatch_line_b() {
     fi
     shift
 
-    local repo="" fg=0 adapter_override="" allow_ext=""
+    local repo="" fg=0 adapter_override="" allow_ext="" plan=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --repo) repo="$2"; shift 2 ;;
             --fg) fg=1; shift ;;
             --adapter) adapter_override="$2"; shift 2 ;;
+            --plan) plan="$2"; shift 2 ;;
             --allow-external) allow_ext=1; shift ;;
             *) echo "vdggg $kind: unknown option: $1" >&2; exit 2 ;;
         esac
     done
+
+    if [ -n "$plan" ] && ! grep -qE '^## T[0-9]+' "$plan"; then
+        echo "vdggg $kind: --plan needs a readable file with ## T1: ... headings: $plan" >&2
+        exit 2
+    fi
 
     if [ -z "$repo" ]; then
         repo=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
@@ -127,10 +136,12 @@ cmd_dispatch_line_b() {
     else
         branch=$(vdggg_intake_pr_branch "$repo" "$number")
         vdggg_guard_check_branch_safe "$branch"
+        vdggg_worktree_release_branch "$repo" "$branch"
     fi
 
     wt=$(vdggg_worktree_path "$job_id")
     vdggg_job_create "$job_id" "$kind" "$number" "$repo" "$branch" "$wt"
+    [ -z "$plan" ] || cp "$plan" "$(vdggg_job_dir "$job_id")/plan.md"
     log_file=$(vdggg_job_log "$job_id")
 
     if [ "$fg" -eq 1 ]; then
@@ -182,7 +193,7 @@ cmd_abort() {
     local pid
     pid=$(vdggg_job_get "$job_id" pid) || { echo "vdggg: job not found: $job_id" >&2; exit 1; }
     if vdggg_job_is_alive "$pid"; then
-        kill "$pid" 2>/dev/null || true
+        vdggg_job_kill_tree "$pid"
     fi
     vdggg_job_set "$job_id" status "ABORTED"
     vdggg_job_set "$job_id" reason "Aborted by user"
@@ -229,6 +240,7 @@ main() {
         status) vdggg_load_config ""; vdggg_job_print_status "${1:-}" ;;
         logs) cmd_logs "$@" ;;
         report) cmd_report "$@" ;;
+        diff) vdggg_load_config ""; vdggg_job_diff "${1:?job_id required}" ;;
         resume) cmd_resume "$@" ;;
         abort) cmd_abort "$@" ;;
         doctor) cmd_doctor ;;
