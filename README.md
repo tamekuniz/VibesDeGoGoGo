@@ -41,7 +41,36 @@ VDGGG_WORKER_TIMEOUT_SEC=600
 VDGGG_AUTO_START_LMS=1        # 1=LM Studio 停止時に lms server start
 VDGGG_USE_KEEPALIVE_RELAY=1   # 1=VDGG keepalive-relay.mjs を自動起動
 VDGGG_NOTIFY=1                # 1=macOS 完了通知
+VDGGG_MCP_REPOS=""            # dots にジョブ開始を許可するリポジトリ（: 区切り）
 ```
+
+## OpenAI dots から使う（MCP）
+
+`mcp/server.py` は、dots が計画とレビューを担当し、VDGGG に実装を任せるための stdio MCP サーバーです。追加の依存はありません。
+
+| ツール | 動作 |
+| --- | --- |
+| `vdggg_list_repos` | ジョブを開始できるリポジトリの一覧を返す |
+| `vdggg_start_job` | 計画（`## T1: ...` 形式）を渡してジョブを開始する。`kind=pr` なら既存 PR の差し戻しになる |
+| `vdggg_status` | ジョブの一覧または詳細を返す |
+| `vdggg_get_diff` / `vdggg_get_report` | レビュー用の差分とレポートを返す |
+
+VDGG が `dots` 席に対応した版なら、`vdgg_list_requests` などの VDGG 用ツールも同じサーバーから使えます。
+
+1. `~/.config/vdggg/config.env` に、dots に操作を許可するリポジトリを絶対パスで書きます（`:` 区切り）。空のままならジョブは開始できません。
+
+   ```bash
+   VDGGG_MCP_REPOS="$HOME/Project/app-a:$HOME/Project/app-b"
+   ```
+
+2. [Platform](https://platform.openai.com/settings/organization/tunnels) でトンネルを作り、[tunnel-client](https://github.com/openai/tunnel-client/releases/latest) の `--mcp-command` に `python3 /絶対パス/mcp/server.py` を指定して起動します。
+3. [ChatGPT のプラグイン画面](https://chatgpt.com/plugins)で「カスタム MCP サーバーを追加」を選び、トンネルを指定します。認証は「認証なし」です。
+
+同時に動くジョブは1つです。任意のコマンドを実行するツールと、`main` に push するツールはありません。許可したリポジトリのジョブ情報・差分・レポートは OpenAI に送られます。
+
+**ワーカーは隔離されていません。** ジョブのワーカーはあなたのユーザー権限でシェルを使うため、悪意のある計画なら、ローカルのファイルや鍵を読んだり、`git push --no-verify` で pre-push フックを避けたりできます。許可するリポジトリでは、GitHub のブランチ保護で `main` への直接 push を禁止してください。
+
+手元の CLI でも `vdggg issue 42 --plan plan.md` と `vdggg diff <job-id>` を使えます。
 
 ## テスト
 

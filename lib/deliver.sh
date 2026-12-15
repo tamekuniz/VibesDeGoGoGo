@@ -52,7 +52,8 @@ vdggg_deliver_finish() {
             fi
         else
             echo "[vdggg-deliver] warning: git push failed for branch $branch" >&2
-            vdggg_event_log "$job_id" "WARN" "deliver" "git push failed; kept local branch without stopping" "$branch"
+            vdggg_event_log "$job_id" "WARN" "deliver" "git push failed; kept local branch" "$branch"
+            return 1
         fi
     else
         vdggg_event_log "$job_id" "INFO" "deliver" "No origin remote configured; kept local branch" "$branch"

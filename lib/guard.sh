@@ -50,14 +50,13 @@ EOF
     git -C "$repo" config extensions.worktreeConfig true
     git -C "$wt" config --worktree core.hooksPath "$hooks_dir"
 
-    # Keep .vdggg-hooks untracked/ignored via worktree exclude
-    local git_dir exclude_file
-    git_dir=$(git -C "$wt" rev-parse --git-dir)
-    case "$git_dir" in
+    # Keep .vdggg-hooks ignored. Git reads info/exclude from the common dir, not from the worktree's own dir.
+    local exclude_file
+    exclude_file=$(git -C "$wt" rev-parse --git-path info/exclude)
+    case "$exclude_file" in
         /*) ;;
-        *) git_dir="$wt/$git_dir" ;;
+        *) exclude_file="$wt/$exclude_file" ;;
     esac
-    exclude_file="$git_dir/info/exclude"
     mkdir -p "$(dirname "$exclude_file")"
     if ! grep -qxF '.vdggg-hooks/' "$exclude_file" 2>/dev/null; then
         printf '.vdggg-hooks/\n' >> "$exclude_file"

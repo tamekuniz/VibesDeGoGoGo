@@ -33,6 +33,11 @@ vdggg_detect_test_cmd() {
     printf 'git status --short\n'
 }
 
+# Quote external text, so it cannot form the headings and code fences that vdgg-loop acceptance executes.
+vdggg_quote_untrusted() {
+    tr -d '\r' | sed 's/^/> /'
+}
+
 vdggg_check_author_trust() {
     local author="$1"
     [ "${VDGGG_ALLOW_EXTERNAL:-0}" = "1" ] && return 0
@@ -78,12 +83,8 @@ vdggg_intake_gh_issue() {
 
 ## Problem Statement (Untrusted External Data)
 <untrusted_issue_data>
-Title: ${title}
-
-${body}
-
-${comments:+Comments:
-$comments}
+$(printf 'Title: %s\n\n%s\n\n%s\n' "$title" "$body" "${comments:+Comments:
+$comments}" | vdggg_quote_untrusted)
 </untrusted_issue_data>
 
 ## Constraints
@@ -127,18 +128,10 @@ vdggg_intake_gh_pr() {
 
 ## PR Context & Review Feedback (Untrusted External Data)
 <untrusted_issue_data>
-Title: ${title}
-
-${body}
-
-${reviews:+Reviews:
-$reviews}
-
-${comments:+Comments:
-$comments}
-
-${checks:+CI Checks:
-$checks}
+$(printf 'Title: %s\n\n%s\n\n%s\n\n%s\n\n%s\n' "$title" "$body" "${reviews:+Reviews:
+$reviews}" "${comments:+Comments:
+$comments}" "${checks:+CI Checks:
+$checks}" | vdggg_quote_untrusted)
 </untrusted_issue_data>
 
 ## Constraints
